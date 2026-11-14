@@ -50,11 +50,23 @@ export const SOURCE_REGISTRY: SourceEntry[] = [
   {
     id: "fao-crop-water-table14",
     organization: "FAO (Food and Agriculture Organization of the United Nations)",
-    title: "Crop water requirements, Table 14 (indicative whole-growing-period water needs)",
+    title: "Crop water requirements and drought sensitivity, Table 14 (whole-growing-period)",
     url: "https://www.fao.org/4/s2022e/s2022e07.htm",
     accessedOrPublished: "2026-11-14",
-    supportedClaim: "Indicative water need ranges: maize 500-800mm, beans 300-500mm, sorghum/millet 450-650mm, over a crop's whole growing period. FAO itself calls this a rough estimate.",
-    relatedMetricOrRule: "Crop water reference range shown for each rotation option",
+    supportedClaim:
+      "Full table verified (20 rows): indicative water-need ranges (mm, whole growing period) AND a drought-sensitivity rating (low/low-medium/medium-high/high) per crop. Used here for maize, beans, sorghum/millet, potato, rice (paddy), soybean, and peanut - the Rwanda-relevant crops this table covers. FAO itself calls the water-need figures a rough estimate.",
+    relatedMetricOrRule: "Crop water reference range and drought-sensitivity score factor for every candidate crop",
+    evidenceTier: "PRIMARY_VERIFIED",
+  },
+  {
+    id: "wikipedia-rwanda-districts",
+    organization: "Wikipedia (GeoNames/GNS-sourced coordinates, via each district's own infobox)",
+    title: "Rwanda district coordinates (all 30 districts)",
+    url: "https://en.wikipedia.org/wiki/Districts_of_Rwanda",
+    accessedOrPublished: "2026-11-14",
+    supportedClaim:
+      "District-level coordinates for all 30 Rwandan districts, fetched individually from each district's Wikipedia page. These are low-precision placeholders (~1-2km, often a district's namesake town rather than a true centroid) - adequate for selecting an approximate NASA POWER grid cell, not for plot-level precision.",
+    relatedMetricOrRule: "District-name location lookup (farmer-entered exact coordinates are used directly instead, when provided)",
     evidenceTier: "PRIMARY_VERIFIED",
   },
   {
@@ -125,6 +137,26 @@ export const SOURCE_REGISTRY: SourceEntry[] = [
     accessedOrPublished: "2026-11-14",
     supportedClaim: "Secondary-source descriptions indicate Rwanda's CIP prioritizes alternating maize and beans by season over older intercropping/sorghum-based approaches.",
     relatedMetricOrRule: "Maize-beans seasonal alternation rotation option",
+    evidenceTier: "SECONDARY_UNVERIFIED",
+  },
+  {
+    id: "general-soil-science-texture-drainage",
+    organization: "General soil-science reference (not Rwanda-specific, not a dataset)",
+    title: "Soil texture and drainage effects on plant-available water",
+    url: null,
+    accessedOrPublished: "2026-11-14",
+    supportedClaim: "Textbook soil-science principles: sandy soils drain quickly and hold less plant-available water than loamy/clay soils; poorly-drained clay soils are more prone to waterlogging under high rainfall. These are general principles applied to a farmer's self-reported soil profile, never a measured value.",
+    relatedMetricOrRule: "Soil-derived constraints in the rotation comparison",
+    evidenceTier: "SECONDARY_UNVERIFIED",
+  },
+  {
+    id: "general-agronomy-monoculture-risk",
+    organization: "General agronomic literature (not Rwanda-specific)",
+    title: "Repeated monoculture and pest/disease/soil-depletion risk",
+    url: null,
+    accessedOrPublished: "2026-11-14",
+    supportedClaim: "Widely described general principle that repeatedly growing the same crop in consecutive seasons raises pest, disease, and soil-nutrient-depletion risk compared to rotating crop families. No Rwanda- or Kayonza-specific quantified figure was found.",
+    relatedMetricOrRule: "Rotation-history score factor (penalizes a 2nd/3rd consecutive repeat)",
     evidenceTier: "SECONDARY_UNVERIFIED",
   },
   {

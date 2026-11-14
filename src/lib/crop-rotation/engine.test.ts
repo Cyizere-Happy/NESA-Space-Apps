@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SeasonalAggregate } from "../climate-metrics/types";
 import type { SeasonWindow } from "../seasons/types";
 import type { FarmerInputs } from "./types";
-import { buildRotationOptions, type ClimateEvidenceBundle } from "./engine";
+import { buildCropRecommendations, type ClimateEvidenceBundle } from "./engine";
 
 const testWindow: SeasonWindow = {
   seasonId: "A",
@@ -13,153 +13,186 @@ const testWindow: SeasonWindow = {
   isStatisticalReportingPeriod: true,
 };
 
-function completePrecip(value: number): SeasonalAggregate {
-  return { status: "COMPLETE", metricId: "precipTotalMm", seasonWindow: testWindow, value, validDays: 181, expectedDays: 181 };
+function complete(metricId: "precipTotalMm" | "meanTempC" | "longestDrySpellDays", value: number, thresholdUsed?: number): SeasonalAggregate {
+  return { status: "COMPLETE", metricId, seasonWindow: testWindow, value, validDays: 181, expectedDays: 181, thresholdUsed };
 }
 
-function incompletePrecip(partialSum: number): SeasonalAggregate {
+function incomplete(metricId: "precipTotalMm" | "meanTempC", partialSum: number): SeasonalAggregate {
+  return { status: "INCOMPLETE", metricId, seasonWindow: testWindow, partialSum, validDays: 72, expectedDays: 181, completenessRatio: 72 / 181 };
+}
+
+const noHistoryFarmer: FarmerInputs = {
+  cropHistory: [],
+  priority: "balance",
+  hasIrrigationAccess: false,
+  soil: { texture: "unknown", drainage: "unknown" },
+};
+
+function bundle(precipMm: number, tempC: number, drySpellDays: number): ClimateEvidenceBundle {
+  const precip = complete("precipTotalMm", precipMm);
+  const temp = complete("meanTempC", tempC);
   return {
-    status: "INCOMPLETE",
-    metricId: "precipTotalMm",
-    seasonWindow: testWindow,
-    partialSum,
-    validDays: 72,
-    expectedDays: 181,
-    completenessRatio: 72 / 181,
+    precipTotalMm: precip,
+    meanTempC: temp,
+    longestDrySpellDays: complete("longestDrySpellDays", drySpellDays, 1),
+    baselinePrecipTotalMm: precip,
+    baselineMeanTempC: temp,
+    scenarioTag: "OBSERVED",
   };
 }
 
-function dryspell(value: number, thresholdUsed = 1.0): SeasonalAggregate {
-  return { status: "COMPLETE", metricId: "longestDrySpellDays", seasonWindow: testWindow, value, validDays: 181, expectedDays: 181, thresholdUsed };
-}
+describe("buildCropRecommendations - structural guarantees", () => {
+  it("returns all 7 catalog crops, sorted descending by total score", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
+    expect(results).toHaveLength(7);
+    expect(results.map((r) => r.cropId).sort()).toEqual(["beans", "maize", "peanut", "potato", "rice", "soybean", "sorghum"].sort());
+    for (let i = 1; i < results.length; i++) {
+      expect(results[i - 1].totalPoints).toBeGreaterThanOrEqual(results[i].totalPoints);
+    }
+  });
 
-const baseFarmer: FarmerInputs = { previousCrop: "maize", priority: "balance", hasIrrigationAccess: false };
-const sufficientClimate: ClimateEvidenceBundle = { precipTotalMm: completePrecip(650), longestDrySpellDays: dryspell(2) };
-
-describe("buildRotationOptions - no adequacy verdict anywhere (P0 correction)", () => {
-  it("never produces a water-adequacy relation, score, rank, or yield field", () => {
-    const results = buildRotationOptions(sufficientClimate, baseFarmer);
+  it("never fabricates a water-adequacy verdict, yield prediction, or unexplained score", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
     for (const r of results) {
-      expect(r).not.toHaveProperty("relation");
       expect(r).not.toHaveProperty("waterAdequacy");
-      expect(r).not.toHaveProperty("score");
-      expect(r).not.toHaveProperty("rank");
-      expect(r).not.toHaveProperty("suitabilityPercent");
       expect(r).not.toHaveProperty("yieldPrediction");
-      expect(r).not.toHaveProperty("isBest");
-      expect(r).not.toHaveProperty("recommended");
-      if (r.waterReference) {
-        // The reference range is present as a fact, but nothing on it classifies rainfall against it.
-        expect(Object.keys(r.waterReference)).not.toContain("relation");
+      expect(r).not.toHaveProperty("suitabilityPercent");
+      // Every point value must trace to a disclosed factor with its own explanation.
+      for (const f of r.factors) {
+        expect(f.explanation.length).toBeGreaterThan(0);
+        expect(typeof f.points).toBe("number");
+        expect(typeof f.maxPoints).toBe("number");
       }
     }
   });
 
-  it("returns exactly the three ratified comparators", () => {
-    const results = buildRotationOptions(sufficientClimate, baseFarmer);
-    expect(results.map((r) => r.comparatorId)).toEqual([
-      "current_practice",
-      "maize_beans_alternation",
-      "illustrative_legume_break",
-    ]);
+  it("exactly one crop (or a tied set) is flagged isTopRecommendation, and it is the highest score", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
+    const top = results.filter((r) => r.isTopRecommendation);
+    expect(top.length).toBeGreaterThanOrEqual(1);
+    const maxScore = Math.max(...results.map((r) => r.totalPoints));
+    for (const t of top) expect(t.totalPoints).toBe(maxScore);
+    for (const r of results.filter((r) => !r.isTopRecommendation)) expect(r.totalPoints).toBeLessThan(maxScore);
   });
 
   it("is deterministic", () => {
-    const a = buildRotationOptions(sufficientClimate, baseFarmer);
-    const b = buildRotationOptions(sufficientClimate, baseFarmer);
+    const a = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
+    const b = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
     expect(a).toEqual(b);
   });
 });
 
-describe("buildRotationOptions - water reference is descriptive, crop-dependent, never compared to rainfall", () => {
-  it("uses maize's FAO range for current_practice when previousCrop is maize", () => {
-    const r = buildRotationOptions(sufficientClimate, { ...baseFarmer, previousCrop: "maize" }).find(
-      (x) => x.comparatorId === "current_practice"
-    )!;
-    expect(r.waterReference).toEqual(
-      expect.objectContaining({ cropLabel: "maize", minMm: 500, maxMm: 800 })
-    );
+describe("Climate-fit factor - genuinely driven by the rainfall value, scaled and explained", () => {
+  it("awards full climate-fit points when rainfall is within a crop's FAO range", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer); // 650 is within maize's 500-800
+    const maize = results.find((r) => r.cropId === "maize")!;
+    const climateFactor = maize.factors.find((f) => f.label.includes("Climate fit"))!;
+    expect(climateFactor.points).toBe(4);
   });
 
-  it("uses beans' FAO range (different numbers) when previousCrop is beans - same rainfall input, no relation computed either way", () => {
-    const r = buildRotationOptions(sufficientClimate, { ...baseFarmer, previousCrop: "beans" }).find(
-      (x) => x.comparatorId === "current_practice"
-    )!;
-    expect(r.waterReference).toEqual(expect.objectContaining({ cropLabel: "beans", minMm: 300, maxMm: 500 }));
+  it("scales climate-fit points down proportionally when rainfall is below range", () => {
+    const results = buildCropRecommendations(bundle(400, 21, 2), noHistoryFarmer); // below maize's 500mm min
+    const maize = results.find((r) => r.cropId === "maize")!;
+    const climateFactor = maize.factors.find((f) => f.label.includes("Climate fit"))!;
+    expect(climateFactor.points).toBeCloseTo(4 * (400 / 500), 1);
+    expect(climateFactor.points).toBeLessThan(4);
   });
 
-  it("returns null water reference for an unverified crop and flags it in missingInformation", () => {
-    const r = buildRotationOptions(sufficientClimate, { ...baseFarmer, previousCrop: "other" }).find(
-      (x) => x.comparatorId === "current_practice"
-    )!;
-    expect(r.waterReference).toBeNull();
-    expect(r.missingInformation.some((m) => m.includes("FAO water-need"))).toBe(true);
-  });
-});
-
-describe("buildRotationOptions - unknown crop history produces an explicitly limited comparison", () => {
-  it("flags current_practice as crop-agnostic when previousCrop is unknown", () => {
-    const r = buildRotationOptions(sufficientClimate, { ...baseFarmer, previousCrop: "unknown" }).find(
-      (x) => x.comparatorId === "current_practice"
-    )!;
-    expect(r.missingInformation.some((m) => m.includes("not reported"))).toBe(true);
-    expect(r.verifyBeforePlanting.some((v) => v.includes("Record what you actually grew"))).toBe(true);
-  });
-});
-
-describe("buildRotationOptions - evidence genuinely changes with climate data", () => {
-  it("describes a real dry spell length in priorityGuidance", () => {
-    const withDrySpell = buildRotationOptions(
-      { precipTotalMm: completePrecip(650), longestDrySpellDays: dryspell(9) },
-      baseFarmer
-    )[0];
-    expect(withDrySpell.priorityGuidance).toMatch(/9 consecutive day/);
+  it("gives irrigated farmers a higher climate-fit score than non-irrigated farmers for the same rainfall shortfall, with the assumption disclosed", () => {
+    const noIrrigation = buildCropRecommendations(bundle(400, 21, 2), { ...noHistoryFarmer, hasIrrigationAccess: false }).find((r) => r.cropId === "maize")!;
+    const withIrrigation = buildCropRecommendations(bundle(400, 21, 2), { ...noHistoryFarmer, hasIrrigationAccess: true }).find((r) => r.cropId === "maize")!;
+    const noIrrFactor = noIrrigation.factors.find((f) => f.label.includes("Climate fit"))!;
+    const withIrrFactor = withIrrigation.factors.find((f) => f.label.includes("Climate fit"))!;
+    expect(withIrrFactor.points).toBeGreaterThan(noIrrFactor.points);
+    expect(withIrrFactor.explanation).toMatch(/assumes irrigation/);
   });
 
-  it("reports zero dry spell distinctly from a real dry spell", () => {
-    const noDrySpell = buildRotationOptions(
-      { precipTotalMm: completePrecip(650), longestDrySpellDays: dryspell(0) },
-      baseFarmer
-    )[0];
-    expect(noDrySpell.priorityGuidance).toMatch(/No dry spell/);
-  });
-
-  it("flags incomplete climate data in missingInformation and the checklist", () => {
-    const results = buildRotationOptions(
-      { precipTotalMm: incompletePrecip(190), longestDrySpellDays: dryspell(1) },
-      baseFarmer
-    );
+  it("excludes the climate-fit factor from the denominator (not a silent zero) when climate data is incomplete", () => {
+    const incompleteBundle: ClimateEvidenceBundle = {
+      precipTotalMm: incomplete("precipTotalMm", 190),
+      meanTempC: complete("meanTempC", 21),
+      longestDrySpellDays: complete("longestDrySpellDays", 1, 1),
+      baselinePrecipTotalMm: incomplete("precipTotalMm", 190),
+      baselineMeanTempC: complete("meanTempC", 21),
+      scenarioTag: "OBSERVED",
+    };
+    const results = buildCropRecommendations(incompleteBundle, noHistoryFarmer);
     for (const r of results) {
-      expect(r.missingInformation.some((m) => m.includes("INCOMPLETE"))).toBe(true);
-      expect(r.verifyBeforePlanting.some((v) => v.includes("full season"))).toBe(true);
+      const climateFactor = r.factors.find((f) => f.label.includes("Climate fit"))!;
+      expect(climateFactor.maxPoints).toBe(0);
+      expect(climateFactor.points).toBe(0);
+      expect(r.missingInformation.some((m) => m.includes("climate-fit factor could not be scored"))).toBe(true);
     }
   });
 });
 
-describe("buildRotationOptions - farmer inputs genuinely change guidance text", () => {
-  it("changes irrigationNote based on reported irrigation access", () => {
-    const withIrrigation = buildRotationOptions(sufficientClimate, { ...baseFarmer, hasIrrigationAccess: true })[0];
-    const withoutIrrigation = buildRotationOptions(sufficientClimate, { ...baseFarmer, hasIrrigationAccess: false })[0];
-    expect(withIrrigation.irrigationNote).not.toBe(withoutIrrigation.irrigationNote);
+describe("Drought-alignment factor - uses FAO's own rating, reversed by priority", () => {
+  it("ranks sorghum (FAO: low drought sensitivity) above potato (FAO: high) when minimizing drought risk", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, priority: "minimize_drought_risk" });
+    const sorghum = results.find((r) => r.cropId === "sorghum")!.factors.find((f) => f.label.includes("Drought"))!;
+    const potato = results.find((r) => r.cropId === "potato")!.factors.find((f) => f.label.includes("Drought"))!;
+    expect(sorghum.points).toBeGreaterThan(potato.points);
   });
 
-  it("changes priorityGuidance text based on stated priority", () => {
-    const drought = buildRotationOptions(sufficientClimate, { ...baseFarmer, priority: "minimize_drought_risk" })[0];
-    const maximize = buildRotationOptions(sufficientClimate, { ...baseFarmer, priority: "maximize_water_intensive_crop" })[0];
-    expect(drought.priorityGuidance).not.toBe(maximize.priorityGuidance);
+  it("reverses the ranking when the priority is to maximize a water-intensive crop", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, priority: "maximize_water_intensive_crop" });
+    const sorghum = results.find((r) => r.cropId === "sorghum")!.factors.find((f) => f.label.includes("Drought"))!;
+    const potato = results.find((r) => r.cropId === "potato")!.factors.find((f) => f.label.includes("Drought"))!;
+    expect(potato.points).toBeGreaterThan(sorghum.points);
   });
 
-  it("includes a soil-check item in the checklist only when soil notes are missing", () => {
-    const noSoil = buildRotationOptions(sufficientClimate, baseFarmer)[0];
-    const withSoil = buildRotationOptions(sufficientClimate, { ...baseFarmer, selfReportedSoilNotes: "sandy" })[0];
-    expect(noSoil.verifyBeforePlanting.some((v) => v.includes("soil assessed"))).toBe(true);
-    expect(withSoil.verifyBeforePlanting.some((v) => v.includes("soil assessed"))).toBe(false);
+  it("gives every crop the same fixed drought-alignment score under a balanced priority", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, priority: "balance" });
+    const points = results.map((r) => r.factors.find((f) => f.label.includes("Drought"))!.points);
+    expect(new Set(points).size).toBe(1);
+  });
+});
+
+describe("Rotation-history factor - genuinely driven by reported crop history", () => {
+  it("scores zero for a crop that repeats the most recently reported crop", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: ["maize"] });
+    const maize = results.find((r) => r.cropId === "maize")!.factors.find((f) => f.label.includes("Rotation"))!;
+    expect(maize.points).toBe(0);
   });
 
-  it("always includes the extension-worker verification item regardless of inputs", () => {
-    const results = buildRotationOptions(sufficientClimate, baseFarmer);
-    for (const r of results) {
-      expect(r.verifyBeforePlanting.some((v) => v.includes("agronomist or RAB extension worker"))).toBe(true);
-    }
+  it("scores higher for a legume following a non-legume (classic rotation benefit) than same-family alternation", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: ["maize"] });
+    const beans = results.find((r) => r.cropId === "beans")!.factors.find((f) => f.label.includes("Rotation"))!; // legume after cereal
+    const sorghum = results.find((r) => r.cropId === "sorghum")!.factors.find((f) => f.label.includes("Rotation"))!; // non-legume after non-legume
+    expect(beans.points).toBeGreaterThan(sorghum.points);
+  });
+
+  it("penalizes a crop that would repeat what was grown two seasons ago", () => {
+    const withRepeat = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: ["beans", "maize"] }).find((r) => r.cropId === "maize")!;
+    const withoutRepeat = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: ["beans", "sorghum"] }).find((r) => r.cropId === "maize")!;
+    const repeatFactor = withRepeat.factors.find((f) => f.label.includes("Rotation"))!;
+    const noRepeatFactor = withoutRepeat.factors.find((f) => f.label.includes("Rotation"))!;
+    expect(repeatFactor.points).toBeLessThan(noRepeatFactor.points);
+  });
+
+  it("gives every crop the same neutral rotation score when no history is reported", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: [] });
+    const points = results.map((r) => r.factors.find((f) => f.label.includes("Rotation"))!.points);
+    expect(new Set(points).size).toBe(1);
+    expect(results[0].missingInformation.some((m) => m.includes("No crop history"))).toBe(true);
+  });
+
+  it("treats 'unknown' history entries the same as no history", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, cropHistory: ["unknown", "unknown"] });
+    expect(results[0].missingInformation.some((m) => m.includes("No crop history"))).toBe(true);
+  });
+});
+
+describe("Soil constraints are structured, conditional, and never a fabricated per-crop tolerance", () => {
+  it("every crop gets the SAME soil constraints (no per-crop soil-tolerance data exists in our research)", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), { ...noHistoryFarmer, soil: { texture: "sandy", drainage: "poor" } });
+    const constraintSets = results.map((r) => JSON.stringify(r.constraints));
+    expect(new Set(constraintSets).size).toBe(1);
+  });
+
+  it("flags unknown soil as missing information rather than guessing a constraint", () => {
+    const results = buildCropRecommendations(bundle(650, 21, 2), noHistoryFarmer);
+    expect(results[0].constraints).toEqual([]);
+    expect(results[0].missingInformation.some((m) => m.includes("texture"))).toBe(true);
   });
 });

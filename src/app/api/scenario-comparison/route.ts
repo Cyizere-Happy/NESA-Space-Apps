@@ -3,23 +3,39 @@ import { PowerApiError } from "@/lib/nasa-power/client";
 import type { SeasonId } from "@/lib/seasons/types";
 import { buildClimateSummary } from "@/lib/climate-metrics/buildSummary";
 import { runAllScenarios } from "@/lib/scenarios/scenarios";
-import type { CropId, FarmerInputs, Priority } from "@/lib/crop-rotation/types";
+import type { CropHistoryEntry, Drainage, FarmerInputs, Priority, SoilTexture } from "@/lib/crop-rotation/types";
+import { resolveLocation } from "@/lib/locations/rwandaDistricts";
 
 const VALID_SEASON_IDS: SeasonId[] = ["A", "B", "C"];
-const VALID_CROPS: CropId[] = ["maize", "beans", "sorghum", "other", "unknown"];
+const VALID_CROP_HISTORY: CropHistoryEntry[] = ["maize", "beans", "sorghum", "potato", "rice", "soybean", "peanut", "other", "unknown"];
 const VALID_PRIORITIES: Priority[] = ["minimize_drought_risk", "maximize_water_intensive_crop", "balance"];
+const VALID_TEXTURES: SoilTexture[] = ["sandy", "loamy", "clay", "unknown"];
+const VALID_DRAINAGE: Drainage[] = ["poor", "moderate", "good", "unknown"];
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const seasonId = searchParams.get("seasonId") as SeasonId | null;
   const septemberYear = Number(searchParams.get("septemberYear"));
-  const latitude = Number(searchParams.get("latitude") ?? "-1.88");
-  const longitude = Number(searchParams.get("longitude") ?? "30.65");
 
-  const previousCrop = (searchParams.get("previousCrop") ?? "unknown") as CropId;
+  const latitudeParam = searchParams.get("latitude");
+  const longitudeParam = searchParams.get("longitude");
+  const districtName = searchParams.get("district") ?? undefined;
+  const location = resolveLocation({
+    latitude: latitudeParam !== null ? Number(latitudeParam) : undefined,
+    longitude: longitudeParam !== null ? Number(longitudeParam) : undefined,
+    districtName,
+  });
+
+  const cropHistoryRaw = searchParams.get("cropHistory"); // comma-separated, most recent first, e.g. "maize,beans"
+  const cropHistory: CropHistoryEntry[] = (cropHistoryRaw ? cropHistoryRaw.split(",") : []).filter((c): c is CropHistoryEntry =>
+    VALID_CROP_HISTORY.includes(c as CropHistoryEntry)
+  );
+
   const priority = (searchParams.get("priority") ?? "balance") as Priority;
   const hasIrrigationAccess = searchParams.get("hasIrrigationAccess") === "true";
-  const selfReportedSoilNotes = searchParams.get("soilNotes") ?? undefined;
+  const soilTexture = (searchParams.get("soilTexture") ?? "unknown") as SoilTexture;
+  const drainage = (searchParams.get("drainage") ?? "unknown") as Drainage;
+  const additionalConstraints = searchParams.get("additionalConstraints") ?? undefined;
 
   if (!seasonId || !VALID_SEASON_IDS.includes(seasonId) || !Number.isInteger(septemberYear)) {
     return NextResponse.json(
@@ -27,28 +43,25 @@ export async function GET(request: NextRequest) {
       { status: 400 }
     );
   }
-  if (!VALID_CROPS.includes(previousCrop)) {
-    return NextResponse.json(
-      { error: `Invalid previousCrop. Must be one of: ${VALID_CROPS.join(", ")}.` },
-      { status: 400 }
-    );
-  }
   if (!VALID_PRIORITIES.includes(priority)) {
-    return NextResponse.json(
-      { error: `Invalid priority. Must be one of: ${VALID_PRIORITIES.join(", ")}.` },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: `Invalid priority. Must be one of: ${VALID_PRIORITIES.join(", ")}.` }, { status: 400 });
+  }
+  if (!VALID_TEXTURES.includes(soilTexture)) {
+    return NextResponse.json({ error: `Invalid soilTexture. Must be one of: ${VALID_TEXTURES.join(", ")}.` }, { status: 400 });
+  }
+  if (!VALID_DRAINAGE.includes(drainage)) {
+    return NextResponse.json({ error: `Invalid drainage. Must be one of: ${VALID_DRAINAGE.join(", ")}.` }, { status: 400 });
   }
 
   const farmerInputs: FarmerInputs = {
-    previousCrop,
+    cropHistory,
     priority,
     hasIrrigationAccess,
-    selfReportedSoilNotes,
+    soil: { texture: soilTexture, drainage, additionalConstraints },
   };
 
   try {
-    const summary = await buildClimateSummary({ seasonId, septemberYear, latitude, longitude });
+    const summary = await buildClimateSummary({ seasonId, septemberYear, latitude: location.lat, longitude: location.lon });
     const scenarios = runAllScenarios(
       summary.metrics.precipTotalMm,
       summary.metrics.meanTempC,
@@ -60,6 +73,7 @@ export async function GET(request: NextRequest) {
       seasonWindow: summary.seasonWindow,
       provenance: summary.provenance,
       footprintDescription: summary.footprintDescription,
+      location,
       metrics: summary.metrics,
       dailyPrecipitation: summary.dailyPrecipitation,
       farmerInputs,

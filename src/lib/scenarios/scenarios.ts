@@ -1,4 +1,4 @@
-import { buildRotationOptions } from "../crop-rotation/engine";
+import { buildCropRecommendations } from "../crop-rotation/engine";
 import type { FarmerInputs } from "../crop-rotation/types";
 import type { SeasonalAggregate } from "../climate-metrics/types";
 import type { ClimateEvidenceChange, ScenarioDefinition, ScenarioId, ScenarioResult } from "./types";
@@ -44,13 +44,6 @@ function formatAggregate(aggregate: SeasonalAggregate, unit: string): string {
   return aggregate.status;
 }
 
-/**
- * Diffs are built only from the climate evidence numbers themselves
- * (P0 correction) - never from a removed suitability/adequacy verdict.
- * Dry-spell count is deliberately NEVER recomputed from a rainfall
- * multiplier (that would fabricate a daily-series effect from a single
- * scalar) - it stays at its observed baseline value in every scenario.
- */
 function diffClimateEvidence(
   baselinePrecip: SeasonalAggregate,
   scenarioPrecip: SeasonalAggregate,
@@ -78,11 +71,17 @@ export function runScenario(
 ): ScenarioResult {
   const adjustedPrecip = def.rainfallMultiplier ? applyRainfallMultiplier(baselinePrecip, def.rainfallMultiplier) : baselinePrecip;
   const adjustedTemp = def.tempDeltaC ? applyTempDelta(baselineTemp, def.tempDeltaC) : baselineTemp;
-  // Dry-spell count is never derived from the rainfall multiplier - see module comment.
   const adjustedDrySpell = baselineDrySpell;
 
-  const rotationOptions = buildRotationOptions(
-    { precipTotalMm: adjustedPrecip, longestDrySpellDays: adjustedDrySpell },
+  const cropRecommendations = buildCropRecommendations(
+    {
+      precipTotalMm: adjustedPrecip,
+      meanTempC: adjustedTemp,
+      longestDrySpellDays: adjustedDrySpell,
+      baselinePrecipTotalMm: baselinePrecip,
+      baselineMeanTempC: baselineTemp,
+      scenarioTag: def.tag,
+    },
     farmerInputs
   );
 
@@ -114,7 +113,7 @@ export function runScenario(
     adjustedPrecipAggregate: adjustedPrecip,
     adjustedTempAggregate: adjustedTemp,
     adjustedDrySpellAggregate: adjustedDrySpell,
-    rotationOptions,
+    cropRecommendations,
     changedAssumptions,
     climateEvidenceChanges:
       def.scenarioId === "historicalBaseline" ? [] : diffClimateEvidence(baselinePrecip, adjustedPrecip, baselineTemp, adjustedTemp),

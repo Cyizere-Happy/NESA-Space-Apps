@@ -10,6 +10,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { Card, SectionHeading, StatTile, ExpandableDetails } from "@/components/ui";
+import { SourceList } from "@/components/SourceLink";
 
 type SeasonId = "A" | "B" | "C";
 
@@ -18,31 +20,20 @@ interface SeasonWindow {
   agriculturalYear: string;
   startDate: string;
   endDate: string;
-  definitionSource: string;
-  isStatisticalReportingPeriod: true;
 }
 
 interface Provenance {
-  source: string;
   apiVersion: string;
   dataSources: string[];
   coordinate: { lat: number; lon: number };
   gridResolutionDeg: { latDeg: number; lonDeg: number };
   timeStandard: string;
-  requestedRange: { start: string; end: string };
   retrievedAt: string;
 }
 
 type SeasonalAggregate =
   | { status: "COMPLETE"; value: number; validDays: number; expectedDays: number; thresholdUsed?: number }
-  | {
-      status: "INCOMPLETE";
-      partialSum: number;
-      validDays: number;
-      expectedDays: number;
-      completenessRatio: number;
-      thresholdUsed?: number;
-    }
+  | { status: "INCOMPLETE"; partialSum: number; validDays: number; expectedDays: number; completenessRatio: number }
   | { status: "INSUFFICIENT_DATA"; reason: string }
   | { status: "UNAVAILABLE"; reason: string };
 
@@ -58,6 +49,7 @@ interface ClimateSummaryResponse {
     highHeatDayCount: SeasonalAggregate;
   };
   dailyPrecipitation: { date: string; value: number | null }[];
+  dailyTemperature?: { date: string; value: number | null }[];
 }
 
 const SEASON_OPTIONS: { id: SeasonId; label: string }[] = [
@@ -66,53 +58,21 @@ const SEASON_OPTIONS: { id: SeasonId; label: string }[] = [
   { id: "C", label: "Season C (Jul-Sep)" },
 ];
 
-function MetricCard({
-  title,
-  unit,
-  aggregate,
-}: {
-  title: string;
-  unit: string;
-  aggregate: SeasonalAggregate;
-}) {
-  return (
-    <div className="rounded-lg border border-black/10 dark:border-white/15 p-4">
-      <div className="text-sm font-medium text-black/60 dark:text-white/60">{title}</div>
-      {aggregate.status === "COMPLETE" && (
-        <>
-          <div className="text-2xl font-semibold">
-            {aggregate.value.toFixed(2)} {unit}
-          </div>
-          <div className="text-xs text-black/50 dark:text-white/50 mt-1">
-            Complete season total/value - {aggregate.validDays} of {aggregate.expectedDays} days observed (100%)
-            {aggregate.thresholdUsed !== undefined ? ` - threshold ${aggregate.thresholdUsed} mm/day` : ""}
-          </div>
-        </>
-      )}
-      {aggregate.status === "INCOMPLETE" && (
-        <>
-          <div className="text-2xl font-semibold text-amber-600 dark:text-amber-400">
-            {aggregate.partialSum.toFixed(2)} {unit}
-            <span className="text-sm font-normal"> (partial)</span>
-          </div>
-          <div className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-            NOT a complete seasonal total - only {aggregate.validDays} of {aggregate.expectedDays} days observed (
-            {(aggregate.completenessRatio * 100).toFixed(0)}% complete)
-          </div>
-        </>
-      )}
-      {aggregate.status === "INSUFFICIENT_DATA" && (
-        <div className="text-base text-black/50 dark:text-white/50 italic mt-1">
-          Insufficient data: {aggregate.reason}
-        </div>
-      )}
-      {aggregate.status === "UNAVAILABLE" && (
-        <div className="text-base text-black/40 dark:text-white/40 italic mt-1">
-          Not available: {aggregate.reason}
-        </div>
-      )}
-    </div>
-  );
+function stat(aggregate: SeasonalAggregate, unit: string, label: string) {
+  if (aggregate.status === "COMPLETE") {
+    return <StatTile label={label} value={`${aggregate.value.toFixed(1)}${unit}`} caption={`${aggregate.validDays}/${aggregate.expectedDays} days - 100% complete`} />;
+  }
+  if (aggregate.status === "INCOMPLETE") {
+    return (
+      <StatTile
+        label={label}
+        value={`${aggregate.partialSum.toFixed(1)}${unit} (partial)`}
+        caption={`${aggregate.validDays}/${aggregate.expectedDays} days - ${(aggregate.completenessRatio * 100).toFixed(0)}% complete`}
+        tone="warn"
+      />
+    );
+  }
+  return <StatTile label={label} value="Unavailable" caption={aggregate.reason} tone="warn" />;
 }
 
 export default function KayonzaClimateExplorerPage() {
@@ -145,111 +105,90 @@ export default function KayonzaClimateExplorerPage() {
   }
 
   return (
-    <main className="max-w-4xl mx-auto px-4 py-8 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Kayonza Climate Explorer</h1>
-        <p className="text-sm text-black/60 dark:text-white/60 mt-1">
-          Historical NASA POWER observations for Kayonza, Rwanda (-1.88, 30.65). This is
-          observed climate data, <strong>not a forecast and not a farm-level measurement</strong> -
-          see the disclosures below each number.
-        </p>
-      </div>
+    <main className="max-w-4xl mx-auto px-4 py-8 space-y-6 w-full">
+      <SectionHeading
+        eyebrow="Step 1"
+        title="Kayonza Climate Explorer"
+        description="Historical NASA POWER observations for Kayonza, Rwanda. This is observed climate data - not a forecast, and not a farm-level measurement."
+      />
 
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col text-sm">
-          Season (NISR statistical reporting period, not a verified crop-growing calendar)
-          <select
-            className="border border-black/20 dark:border-white/20 rounded px-2 py-1 mt-1 bg-transparent"
-            value={seasonId}
-            onChange={(e) => setSeasonId(e.target.value as SeasonId)}
+      <Card>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col text-sm">
+            Season
+            <select
+              className="border border-black/20 dark:border-white/20 rounded-md px-2 py-1.5 mt-1 bg-transparent"
+              value={seasonId}
+              onChange={(e) => setSeasonId(e.target.value as SeasonId)}
+            >
+              {SEASON_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col text-sm">
+            Agricultural year starts September
+            <input
+              type="number"
+              className="border border-black/20 dark:border-white/20 rounded-md px-2 py-1.5 mt-1 w-28 bg-transparent"
+              value={septemberYear}
+              onChange={(e) => setSeptemberYear(Number(e.target.value))}
+              min={1981}
+              max={2026}
+            />
+          </label>
+          <button
+            onClick={loadClimateEvidence}
+            disabled={loading}
+            className="rounded-full bg-[var(--brand)] text-[var(--brand-contrast)] px-5 py-2 text-sm font-semibold disabled:opacity-50"
           >
-            {SEASON_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col text-sm">
-          Agricultural year starts September
-          <input
-            type="number"
-            className="border border-black/20 dark:border-white/20 rounded px-2 py-1 mt-1 w-28 bg-transparent"
-            value={septemberYear}
-            onChange={(e) => setSeptemberYear(Number(e.target.value))}
-            min={1981}
-            max={2026}
-          />
-        </label>
-        <button
-          onClick={loadClimateEvidence}
-          disabled={loading}
-          className="rounded bg-black text-white dark:bg-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50"
-        >
-          {loading ? "Loading..." : "Load climate evidence"}
-        </button>
-      </div>
+            {loading ? "Loading..." : "Load climate evidence"}
+          </button>
+        </div>
+      </Card>
 
       {error && (
-        <div className="rounded border border-red-400 bg-red-50 dark:bg-red-950 text-red-800 dark:text-red-200 p-3 text-sm">
-          Data unavailable: {error}. No substitute data is shown - this is a genuine fetch
-          failure, not a placeholder.
-        </div>
+        <Card className="border-red-400 bg-red-50 dark:bg-red-950">
+          <p className="text-sm text-red-800 dark:text-red-200">
+            Data unavailable: {error}. No substitute data is shown - this is a genuine fetch failure.
+          </p>
+        </Card>
       )}
 
       {data && (
         <>
-          <div className="rounded-lg border border-black/10 dark:border-white/15 p-4 text-sm space-y-1">
-            <div>
-              <strong>Season:</strong> {data.seasonWindow.seasonId} ({data.seasonWindow.agriculturalYear}),{" "}
-              {data.seasonWindow.startDate} to {data.seasonWindow.endDate}
-            </div>
-            <div>
-              <strong>Source:</strong> NASA POWER Daily API {data.provenance.apiVersion}, blended from{" "}
-              {data.provenance.dataSources.join(" + ")} (reanalysis/near-real-time, not direct satellite
-              measurement)
-            </div>
-            <div>
-              <strong>Grid footprint:</strong> {data.footprintDescription} - this is a single grid-cell
-              estimate, not a farm-level or village-level measurement. NASA&apos;s own documentation is not
-              fully consistent about this figure (see Method &amp; Data notes).
-            </div>
-            <div>
-              <strong>Time standard:</strong> {data.provenance.timeStandard} &middot;{" "}
-              <strong>Coordinate:</strong> {data.provenance.coordinate.lat}, {data.provenance.coordinate.lon} &middot;{" "}
-              <strong>Retrieved:</strong> {new Date(data.provenance.retrievedAt).toLocaleString()}
-            </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {stat(data.metrics.precipTotalMm, "mm", "Seasonal rainfall")}
+            {stat(data.metrics.meanTempC, "°C", "Mean temperature")}
+            {stat(data.metrics.rainyDayCount, " days", "Rainy days")}
+            {stat(data.metrics.longestDrySpellDays, " days", "Longest dry spell")}
+            <StatTile label="High-heat days" value="Unavailable" caption="No sourced threshold" tone="warn" />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <MetricCard title="Seasonal precipitation" unit="mm" aggregate={data.metrics.precipTotalMm} />
-            <MetricCard title="Mean temperature" unit="°C" aggregate={data.metrics.meanTempC} />
-            <MetricCard title="Rainy days" unit="days" aggregate={data.metrics.rainyDayCount} />
-            <MetricCard title="Longest dry spell" unit="days" aggregate={data.metrics.longestDrySpellDays} />
-            <MetricCard title="High-heat days" unit="days" aggregate={data.metrics.highHeatDayCount} />
-          </div>
-
-          <div className="rounded-lg border border-black/10 dark:border-white/15 p-4">
+          <Card>
             <h2 className="text-sm font-medium text-black/60 dark:text-white/60 mb-2">
               Daily precipitation (mm/day) - gaps are genuinely missing days, never filled in
             </h2>
-            <ResponsiveContainer width="100%" height={240}>
+            <ResponsiveContainer width="100%" height={220}>
               <LineChart data={data.dailyPrecipitation}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
                 <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
                 <YAxis tick={{ fontSize: 10 }} label={{ value: "mm/day", angle: -90, position: "insideLeft", fontSize: 10 }} />
                 <Tooltip />
-                <Line
-                  type="monotone"
-                  dataKey="value"
-                  stroke="#2563eb"
-                  dot={false}
-                  connectNulls={false}
-                  isAnimationActive={false}
-                />
+                <Line type="monotone" dataKey="value" stroke="#2563eb" dot={false} connectNulls={false} isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
-          </div>
+
+            <ExpandableDetails summary="Data source, grid resolution, and provenance">
+              <p>Season {data.seasonWindow.seasonId} ({data.seasonWindow.agriculturalYear}), {data.seasonWindow.startDate} to {data.seasonWindow.endDate}.</p>
+              <p>Source: NASA POWER {data.provenance.apiVersion}, blended from {data.provenance.dataSources.join(" + ")} (reanalysis/near-real-time, not direct satellite measurement).</p>
+              <p>Grid footprint: {data.footprintDescription} - a single grid-cell estimate, not a farm-level measurement. NASA&apos;s own documentation is not fully consistent about this figure.</p>
+              <p>Time standard: {data.provenance.timeStandard} &middot; Coordinate: {data.provenance.coordinate.lat}, {data.provenance.coordinate.lon} &middot; Retrieved: {new Date(data.provenance.retrievedAt).toLocaleString()}</p>
+              <SourceList ids={["nasa-power-daily-api", "nasa-power-methodology"]} />
+            </ExpandableDetails>
+          </Card>
         </>
       )}
     </main>
